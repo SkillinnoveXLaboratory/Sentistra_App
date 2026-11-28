@@ -4,6 +4,7 @@ import * as SplashScreen from "expo-splash-screen";
 import { Platform, StatusBar } from "react-native";
 import { AuthProvider } from "../src/auth-context";
 import { SentistraSplash } from "../src/sentistra-splash";
+import { TermsGate } from "../src/terms-gate";
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
@@ -39,7 +40,11 @@ export default function Layout() {
       {showLaunchScreen ? (
         <SentistraSplash onReady={hideNativeSplash} onComplete={() => setShowLaunchScreen(false)} />
       ) : (
-        <Stack screenOptions={{ headerShown: false }} />
+        <>
+          <Stack screenOptions={{ headerShown: false }} />
+          {/* First launch only: Terms and Privacy Policy dialog (saved on the device once accepted). */}
+          <TermsGate />
+        </>
       )}
     </AuthProvider>
   );

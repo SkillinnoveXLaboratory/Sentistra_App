@@ -28,7 +28,8 @@ import * as Speech from "expo-speech";
 import { File } from "expo-file-system";
 import { PlayfairDisplay_500Medium_Italic } from "@expo-google-fonts/playfair-display";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Line, Path, Svg, Text as SvgText } from "react-native-svg";
+import { Defs, Line, LinearGradient, Path, Stop, Svg, Text as SvgText } from "react-native-svg";
+import { LegalDocument } from "../src/terms-gate";
 import { useAuth } from "../src/auth-context";
 import { submitHumanizeRequest } from "../src/humanize-api";
 import { cancelDocumentHumanize, getDocumentHumanizeStatus, getStoredDocuments, saveDocumentToDevice, submitDocumentHumanize } from "../src/document-humanize-api";
@@ -50,10 +51,11 @@ const COLORS = {
 };
 
 // Text humanizer word limits per model (the server checks the same numbers).
-const TEXT_WORD_LIMITS = { default: { min: 1, max: 200 }, "Sentistra Academic": { min: 150, max: 300 } };
+const ACADEMIC_MODEL = "Sentistra Academic 0.1";   // same name in server.js and app.py
+const TEXT_WORD_LIMITS = { default: { min: 1, max: 200 }, [ACADEMIC_MODEL]: { min: 150, max: 300 } };
 const textLimitsFor = (model) => TEXT_WORD_LIMITS[model] || TEXT_WORD_LIMITS.default;
 // Sentistra Academic cuts text into chunks of up to 130 words at sentence ends; the others into ~100-140 words.
-const CHUNK_WORDS_FOR = (model) => (model === "Sentistra Academic" ? 130 : 140);
+const CHUNK_WORDS_FOR = (model) => (model === ACADEMIC_MODEL ? 130 : 140);
 const HISTORY_LIMIT = 50;
 const historyStorageKey = (userId) => `sentistra_text_history_${userId}`;
 
@@ -219,27 +221,11 @@ function AccountSettingsPage({ accountError, accountName, accountPhone, accountS
   </ScrollView>;
 }
 
-const PRIVACY_SECTIONS = [
-  ["1. Information We Collect", "We collect account information you provide, such as your name, email address, phone number, optional profile photo, and referral details. We also retain subscription, transaction, and support records, including problem reports you send from the app, needed to operate your account and meet legal obligations."],
-  ["2. Text, Documents, and AI Processing", "Sentistra processes the text and DOCX files you submit only to provide humanization, AI detection, and report features. Uploaded documents and generated files are stored in a private workspace associated with your account and are automatically removed after the service retention period, normally within 24 hours."],
-  ["3. How We Use Information", "We use your information to authenticate you, deliver requested AI features, maintain your workspace, provide support, protect the platform from misuse, improve reliability, and communicate important account or service updates."],
-  ["4. Payments and Subscriptions", "Payments are processed through Cashfree. Sentistra does not store your complete card, UPI, or banking credentials. We retain only the payment and order details required to confirm a subscription, show billing history, prevent duplicate transactions, and provide support."],
-  ["5. Sharing and Service Providers", "We do not sell your personal information. We share only the minimum necessary information with trusted providers that help us operate the service, including hosting, authentication, email delivery, payment processing, and AI infrastructure. Providers must handle information only for their authorized service."],
-  ["6. Security", "We use authenticated access controls, private account workspaces, encrypted connections where available, server-side authorization checks, and restricted service credentials. No online system is completely secure, so please protect your password and contact us promptly if you suspect unauthorized activity."],
-  ["7. Your Choices", "You may update your name, phone number, and profile photo, or remove your photo, in Account Settings. You can download files made available in your workspace and may request help with account or data questions through Sentistra Support. Subscription access is governed by the plan and billing information shown in the app."],
-  ["8. Responsible Use", "AI-generated results are research and writing-support tools. You are responsible for reviewing output for accuracy, originality, citations, privacy, and compliance before relying on it. Do not submit unlawful, harmful, confidential, or third-party content unless you have the right to process it."],
-  ["9. Children", "Sentistra is not intended for children under the age required to consent to online services in their jurisdiction. If you believe a child has provided personal information, contact us so we can review and remove it where appropriate."],
-  ["10. Policy Updates and Contact", "We may update this policy as Sentistra develops or legal requirements change. Material changes will be reflected in the app or through account communications. For privacy questions, contact Sentistra Support at sentistra@skillinnovex.in."],
-];
-
 function PrivacyPolicyPage({ onBack }) {
   return <ScrollView style={styles.mainScroll} contentContainerStyle={styles.subpageContent} showsVerticalScrollIndicator={false}>
-    <DashboardSubpageHeader title="Privacy Policy" subtitle="How Sentistra handles your information and workspace." onBack={onBack} />
-    <View style={styles.privacyCard}>
-      <View style={styles.privacyIntro}><Ionicons name="shield-checkmark-outline" size={26} color={COLORS.purple} /><View style={styles.privacyIntroCopy}><Text style={styles.privacyIntroTitle}>Your privacy matters</Text><Text style={styles.privacyEffective}>Effective 6 October 2026</Text></View></View>
-      <Text style={styles.privacyLead}>This policy explains how Sentistra collects, uses, protects, and retains information when you use our writing, document, AI-detection, and subscription services.</Text>
-      {PRIVACY_SECTIONS.map(([title, body]) => <View key={title} style={styles.privacySection}><Text style={styles.privacySectionTitle}>{title}</Text><Text style={styles.privacySectionText}>{body}</Text></View>)}
-    </View>
+    <DashboardSubpageHeader title="Privacy & Terms" subtitle="How Sentistra handles your information, and the terms of using the app." onBack={onBack} />
+    <View style={styles.privacyCard}><LegalDocument kind="privacy" /></View>
+    <View style={[styles.privacyCard, styles.termsCard]}><LegalDocument kind="terms" /></View>
   </ScrollView>;
 }
 
@@ -670,7 +656,10 @@ function DocumentHumanizerView({ documentFile, setDocumentFile, job, setJob, err
           accessibilityLabel="Select document humanizer model"
         >
           <View style={styles.documentModelCopy}>
-            <Text style={styles.documentModelName}>{documentModel}</Text>
+            <View style={styles.modelOptionName}>
+              <Text style={styles.documentModelName}>{documentModel}</Text>
+              {String(documentModel).startsWith("Sentistra Academic") && <NewBadge />}
+            </View>
             <Text style={styles.documentModelDescription}>Applied consistently across document sections</Text>
           </View>
           <Ionicons name="chevron-down" size={18} color={COLORS.purple} />
@@ -739,7 +728,10 @@ function DocumentHumanizerView({ documentFile, setDocumentFile, job, setJob, err
                   setSelectedModel(model.name);
                 }}
               >
-                <Text style={[styles.modelOptionText, model.name === documentModel && styles.modelOptionTextActive, model.locked && styles.modelOptionTextLocked]}>{model.name}</Text>
+                <View style={styles.modelOptionName}>
+                  <Text style={[styles.modelOptionText, model.name === documentModel && styles.modelOptionTextActive, model.locked && styles.modelOptionTextLocked]}>{model.name}</Text>
+                  {model.isNew && <NewBadge />}
+                </View>
                 {model.locked ? <Ionicons name="lock-closed" size={15} color={COLORS.muted} /> : model.name === documentModel && <Ionicons name="checkmark" size={18} color={COLORS.purple} />}
               </Pressable>
             ))}
@@ -971,13 +963,86 @@ function HistoryView({ userId, refreshKey }) {
   );
 }
 
+// ---------------- Sentistra Academic 0.1 intro (below the header) ----------------
+function NewBadge() {
+  return <View style={styles.newBadge}><Text style={styles.newBadgeText}>New</Text></View>;
+}
+
+const ACADEMIC_DESCRIPTIONS = [
+  "Sentistra Academic 0.1 writes naturally, like a real student. It learned from thousands of real student essays, so every sentence sounds human, simple and honest, never stiff or robotic.",
+  "It is designed to think like a human writer. It reads your whole text first, keeps every fact, name and number, then rebuilds each sentence in its own natural voice.",
+  "Made for essays, assignments and research work. It cuts your text at full stops into small parts, rewrites each one carefully, and keeps your meaning the same from start to end.",
+  "No new facts and no made-up details. Sentistra Academic 0.1 only changes how your ideas are written, so your work stays yours, just clearer, smoother and more human to read.",
+];
+// The longest description sets the box height, so the page does not jump while the text is being typed.
+const LONGEST_ACADEMIC_DESCRIPTION = ACADEMIC_DESCRIPTIONS.reduce((a, b) => (b.length > a.length ? b : a));
+const TYPE_MS = 26;          // one character
+const HOLD_MS = 2800;        // pause after a description is fully written
+
+function TypewriterText({ texts }) {
+  const [index, setIndex] = useState(0);
+  const [count, setCount] = useState(0);
+  const [cursorOn, setCursorOn] = useState(true);
+  const full = texts[index];
+
+  useEffect(() => {
+    const timer = count < full.length
+      ? setTimeout(() => setCount((value) => value + 1), TYPE_MS)
+      : setTimeout(() => { setIndex((value) => (value + 1) % texts.length); setCount(0); }, HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [count, full.length, texts.length]);
+
+  // Blinking cursor (a nested Text cannot use native-driver animations, so it is toggled with a timer).
+  useEffect(() => {
+    const blink = setInterval(() => setCursorOn((value) => !value), 500);
+    return () => clearInterval(blink);
+  }, []);
+
+  return (
+    <View style={styles.typewriterBox} accessible accessibilityLabel={full}>
+      <Text style={[styles.academicDescription, styles.typewriterSizer]}>{LONGEST_ACADEMIC_DESCRIPTION}</Text>
+      <View style={styles.typewriterOverlay}>
+        <Text style={styles.academicDescription}>
+          {full.slice(0, count)}
+          <Text style={[styles.typewriterCursor, !cursorOn && styles.typewriterCursorHidden]}>|</Text>
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+function AcademicHero() {
+  const { width } = useWindowDimensions();
+  const size = width < 380 ? 25 : 29;
+  const tryWidth = Math.round(size * 1.55);
+  return (
+    <View style={styles.academicHero}>
+      <View style={styles.academicTitleRow} accessible accessibilityRole="header" accessibilityLabel="Try Sentistra Academic 0.1">
+        {/* "Try" in a pink-to-blue gradient */}
+        <Svg width={tryWidth} height={Math.round(size * 1.3)}>
+          <Defs>
+            <LinearGradient id="academicTry" x1="0" y1="0" x2="1" y2="0">
+              <Stop offset="0" stopColor="#EC4899" />
+              <Stop offset="0.5" stopColor="#A855F7" />
+              <Stop offset="1" stopColor="#3B82F6" />
+            </LinearGradient>
+          </Defs>
+          <SvgText x="0" y={size} fontSize={size} fontWeight="300" fill="url(#academicTry)">Try</SvgText>
+        </Svg>
+        <Text style={[styles.academicTitle, { fontSize: size, lineHeight: Math.round(size * 1.3) }]}>Sentistra Academic 0.1</Text>
+      </View>
+      <TypewriterText texts={ACADEMIC_DESCRIPTIONS} />
+    </View>
+  );
+}
+
 function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocumentJob, documentError, setDocumentError, userId, onSubscriptionRequired, onUsageChanged, hasPaidPlan }) {
   const humanizerScrollRef = useRef(null);
   const [text, setText] = useState("");
   const [mode, setMode] = useState("text");
   const [chosenModel, setSelectedModel] = useState("Sentistra 0.1");
   // Sentistra Academic is Plus-only: if the plan ended, fall back to Sentistra 0.1.
-  const selectedModel = !hasPaidPlan && chosenModel === "Sentistra Academic" ? "Sentistra 0.1" : chosenModel;
+  const selectedModel = !hasPaidPlan && chosenModel === ACADEMIC_MODEL ? "Sentistra 0.1" : chosenModel;
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [thinking, setThinking] = useState(null);   // { id, thoughts, startedAt, seconds }
@@ -992,7 +1057,7 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
   const models = [
     { name: "Sentistra 0.1", locked: false },
     { name: "Sentistra 0.2", locked: false },
-    { name: "Sentistra Academic", locked: !hasPaidPlan },   // Sentistra Plus only (server checks it too)
+    { name: ACADEMIC_MODEL, locked: !hasPaidPlan, isNew: true },   // Sentistra Plus only (server checks it too)
   ];
   const wordCount = text.trim() ? text.trim().split(/\s+/).filter(Boolean).length : 0;
   const outputWordCount = result?.humanized_text?.trim() ? result.humanized_text.trim().split(/\s+/).filter(Boolean).length : 0;
@@ -1107,7 +1172,7 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
 
   return (
     <ScrollView ref={humanizerScrollRef} style={styles.mainScroll} contentContainerStyle={styles.viewContent} keyboardShouldPersistTaps="handled">
-      <PageHeading title="Refine your narrative." subtitle="Advanced AI text humanization for professional & academic research." />
+      <AcademicHero />
       <View style={styles.modeToggle}>
         <Pressable style={[styles.modeOption, displayedMode === "text" && styles.modeOptionActive]} onPress={() => setMode("text")} accessibilityRole="button"><Text style={[styles.modeOptionText, displayedMode === "text" && styles.modeOptionTextActive]}>Text Humanize</Text></Pressable>
         <Pressable style={[styles.modeOption, displayedMode === "document" && styles.modeOptionActive]} onPress={() => setMode("document")} accessibilityRole="button"><Text style={[styles.modeOptionText, displayedMode === "document" && styles.modeOptionTextActive]}>Document Humanize</Text></Pressable>
@@ -1137,6 +1202,7 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
           <Pressable style={styles.modelSelect} accessibilityRole="button" accessibilityLabel="Select humanizer model" onPress={() => setModelMenuOpen(true)}>
             <Ionicons name="options-outline" size={16} color={COLORS.purple} />
             <Text style={styles.modelSelectText}>{selectedModel}</Text>
+            {selectedModel === ACADEMIC_MODEL && <NewBadge />}
             <Ionicons name="chevron-down" size={15} color={COLORS.muted} />
           </Pressable>
           <Pressable style={[styles.submitButton, processing && styles.submitButtonProcessing]} disabled={processing} onPress={startHumanization}>
@@ -1182,7 +1248,10 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
                   setSelectedModel(model.name);
                 }}
               >
-                <Text style={[styles.modelOptionText, model.name === selectedModel && styles.modelOptionTextActive, model.locked && styles.modelOptionTextLocked]}>{model.name}</Text>
+                <View style={styles.modelOptionName}>
+                  <Text style={[styles.modelOptionText, model.name === selectedModel && styles.modelOptionTextActive, model.locked && styles.modelOptionTextLocked]}>{model.name}</Text>
+                  {model.isNew && <NewBadge />}
+                </View>
                 {model.locked ? <Ionicons name="lock-closed" size={15} color={COLORS.muted} /> : model.name === selectedModel && <Ionicons name="checkmark" size={18} color={COLORS.purple} />}
               </Pressable>
             ))}
@@ -1764,15 +1833,8 @@ const styles = StyleSheet.create({
   accountSaveButton: { minHeight: 50, marginTop: 24, borderRadius: 25, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, backgroundColor: COLORS.purple },
   accountSaveButtonDisabled: { opacity: 0.65 },
   accountSaveText: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
+  termsCard: { marginTop: 16 },
   privacyCard: { padding: 20, borderWidth: 1, borderColor: "#DDD6FE", borderRadius: 22, backgroundColor: COLORS.surface },
-  privacyIntro: { paddingBottom: 18, borderBottomWidth: 1, borderBottomColor: "#EDE9FE", flexDirection: "row", alignItems: "center", gap: 12 },
-  privacyIntroCopy: { flex: 1 },
-  privacyIntroTitle: { color: COLORS.dark, fontSize: 17, fontWeight: "800" },
-  privacyEffective: { marginTop: 3, color: COLORS.muted, fontSize: 12 },
-  privacyLead: { marginTop: 18, color: COLORS.muted, fontSize: 13, lineHeight: 20 },
-  privacySection: { marginTop: 23 },
-  privacySectionTitle: { color: COLORS.dark, fontSize: 15, lineHeight: 21, fontWeight: "800" },
-  privacySectionText: { marginTop: 7, color: "#4B5563", fontSize: 13, lineHeight: 21 },
   content: { flex: 1 },
   mainScroll: { flex: 1 },
   viewContent: { width: "100%", maxWidth: 820, alignSelf: "center", paddingHorizontal: 20, paddingTop: 32, paddingBottom: 28 },
@@ -1883,6 +1945,18 @@ const styles = StyleSheet.create({
   modelOption: { minHeight: 46, paddingHorizontal: 12, borderRadius: 9, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   modelOptionActive: { backgroundColor: COLORS.purpleLight },
   modelOptionLocked: { opacity: 0.58 },
+  modelOptionName: { flexShrink: 1, flexDirection: "row", alignItems: "center", gap: 8 },
+  newBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, backgroundColor: "#EC4899" },
+  newBadgeText: { color: "#FFFFFF", fontSize: 10, fontWeight: "700", letterSpacing: 0.3 },
+  academicHero: { alignItems: "center", marginBottom: 26 },
+  academicTitleRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "center" },
+  academicTitle: { marginLeft: 4, color: "#111111", fontWeight: "300", letterSpacing: -0.4 },
+  typewriterBox: { width: "100%", maxWidth: 380, marginTop: 10 },
+  typewriterSizer: { opacity: 0 },
+  typewriterOverlay: { position: "absolute", top: 0, left: 0, right: 0 },
+  academicDescription: { color: COLORS.muted, fontSize: 14, lineHeight: 21, fontWeight: "300", textAlign: "center" },
+  typewriterCursor: { color: "#A855F7", fontWeight: "400" },
+  typewriterCursorHidden: { color: "transparent" },
   modelOptionText: { color: COLORS.dark, fontSize: 13 },
   modelOptionTextActive: { color: COLORS.purple, fontWeight: "600" },
   modelOptionTextLocked: { color: COLORS.muted },
