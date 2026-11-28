@@ -2,7 +2,7 @@
   "expo": {
     "name": "Sentistra",
     "slug": "Sentistra",
-    "version": "1.0.11",
+    "version": "1.0.12",
     "orientation": "default",
     "icon": "./assets/images/Launch_Logo_app.png",
     "scheme": "sentistra",
@@ -16,7 +16,7 @@
     },
     "android": {
       "package": "com.sentistra.app",
-      "versionCode": 12,
+      "versionCode": 13,
       "icon": "./assets/images/Launch_Logo_app.png",
       "googleServicesFile": "./components/google-services.json",
       "adaptiveIcon": {

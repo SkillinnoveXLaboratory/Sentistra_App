@@ -52,10 +52,11 @@ const COLORS = {
 
 // Text humanizer word limits per model (the server checks the same numbers).
 const ACADEMIC_MODEL = "Sentistra Academic 0.1";   // same name in server.js and app.py
-const TEXT_WORD_LIMITS = { default: { min: 1, max: 200 }, [ACADEMIC_MODEL]: { min: 150, max: 300 } };
+const TEXT_WORD_LIMITS = { default: { min: 1, max: 200 }, [ACADEMIC_MODEL]: { min: 260, max: 300 } };
 const textLimitsFor = (model) => TEXT_WORD_LIMITS[model] || TEXT_WORD_LIMITS.default;
-// Sentistra Academic cuts text into chunks of up to 130 words at sentence ends; the others into ~100-140 words.
-const CHUNK_WORDS_FOR = (model) => (model === ACADEMIC_MODEL ? 130 : 140);
+// Thinking-panel text only (the server does the real cutting): Academic text -> two parts of 120-140 words,
+// the other models -> parts of up to 140 words.
+const CHUNK_WORDS_FOR = () => 140;
 const HISTORY_LIMIT = 50;
 const historyStorageKey = (userId) => `sentistra_text_history_${userId}`;
 
@@ -768,7 +769,7 @@ function buildThoughts(text, model) {
     thinking: [
       `Reading your text: ${words} words in ${sentences.length} sentence${sentences.length === 1 ? "" : "s"}.`,
       `Using ${model}.`,
-      `Splitting it into ${Math.max(1, parts)} part${parts === 1 ? "" : "s"} of up to ${limit} words, cut at full stops so no sentence is broken.`,
+      `Splitting it into ${Math.max(1, parts)} part${parts === 1 ? "" : "s"} of ${model === ACADEMIC_MODEL ? "120-140" : `up to ${limit}`} words, cut at full stops so no sentence is broken.`,
     ],
     goal: [
       ...sentences.slice(0, 3).map((s) => `Finding facts in “${shortQuote(s)}”`),
@@ -1201,8 +1202,8 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
         <View style={styles.inputFooter}>
           <Pressable style={styles.modelSelect} accessibilityRole="button" accessibilityLabel="Select humanizer model" onPress={() => setModelMenuOpen(true)}>
             <Ionicons name="options-outline" size={16} color={COLORS.purple} />
-            <Text style={styles.modelSelectText}>{selectedModel}</Text>
-            {selectedModel === ACADEMIC_MODEL && <NewBadge />}
+            {/* One line always: shrinks the font slightly on narrow phones instead of wrapping. */}
+            <Text style={styles.modelSelectText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{selectedModel}</Text>
             <Ionicons name="chevron-down" size={15} color={COLORS.muted} />
           </Pressable>
           <Pressable style={[styles.submitButton, processing && styles.submitButtonProcessing]} disabled={processing} onPress={startHumanization}>
@@ -1890,9 +1891,9 @@ const styles = StyleSheet.create({
   wordCount: { color: COLORS.muted, fontSize: 12, fontWeight: "500" },
   wordCountLimit: { color: "#DC2626" },
   inputFooter: { minHeight: 62, paddingHorizontal: 16, paddingVertical: 10, borderTopWidth: 1, borderTopColor: COLORS.border, flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: "#FDFDFD" },
-  modelSelect: { minHeight: 34, maxWidth: 164, paddingHorizontal: 10, borderWidth: 1, borderColor: "#DDD6FE", borderRadius: 17, flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: COLORS.purpleLight },
+  modelSelect: { flexShrink: 1, minHeight: 34, marginRight: 10, paddingHorizontal: 10, borderWidth: 1, borderColor: "#DDD6FE", borderRadius: 17, flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: COLORS.purpleLight },
   modelSelectText: { flexShrink: 1, color: COLORS.purple, fontSize: 12, fontWeight: "600" },
-  submitButton: { minHeight: 38, paddingHorizontal: 15, borderRadius: 20, flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: COLORS.purple },
+  submitButton: { flexShrink: 0, minHeight: 38, paddingHorizontal: 15, borderRadius: 20, flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: COLORS.purple },
   submitButtonProcessing: { opacity: 0.7 },
   submitText: { color: "#FFFFFF", fontSize: 14, fontWeight: "500" },
   processContainer: { width: "100%", marginTop: 24, paddingHorizontal: 20, gap: 16 },
