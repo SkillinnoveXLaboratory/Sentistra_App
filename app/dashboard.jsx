@@ -3,6 +3,7 @@ import { useRouter } from "expo-router";
 import React, { useEffect, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
+  ActivityIndicator,
   Alert,
   Animated,
   BackHandler,
@@ -47,6 +48,14 @@ const COLORS = {
   border: "#E5E7EB",
   gold: "#FBBF24",
 };
+
+// Text humanizer word limits per model (the server checks the same numbers).
+const TEXT_WORD_LIMITS = { default: { min: 1, max: 200 }, "Sentistra Academic": { min: 150, max: 300 } };
+const textLimitsFor = (model) => TEXT_WORD_LIMITS[model] || TEXT_WORD_LIMITS.default;
+// Sentistra Academic cuts text into chunks of up to 130 words at sentence ends; the others into ~100-140 words.
+const CHUNK_WORDS_FOR = (model) => (model === "Sentistra Academic" ? 130 : 140);
+const HISTORY_LIMIT = 50;
+const historyStorageKey = (userId) => `sentistra_text_history_${userId}`;
 
 const NAV_ITEMS = [
   { key: "humanizer", label: "Humanizer", icon: "sparkles" },
@@ -368,54 +377,6 @@ function PageHeading({ title, subtitle }) {
   );
 }
 
-function ProcessStep({ text, status }) {
-  const [entrance] = useState(() => new Animated.Value(0));
-  const [pulse] = useState(() => new Animated.Value(1));
-  const [spin] = useState(() => new Animated.Value(0));
-
-  useEffect(() => {
-    Animated.timing(entrance, {
-      toValue: 1,
-      duration: 400,
-      easing: Easing.out(Easing.ease),
-      useNativeDriver: true,
-    }).start();
-
-    if (status === "active") {
-      const pulseAnimation = Animated.loop(Animated.sequence([
-        Animated.timing(pulse, { toValue: 0.45, duration: 600, useNativeDriver: true }),
-        Animated.timing(pulse, { toValue: 1, duration: 600, useNativeDriver: true }),
-      ]));
-      const spinAnimation = Animated.loop(
-        Animated.timing(spin, { toValue: 1, duration: 900, easing: Easing.linear, useNativeDriver: true }),
-      );
-      pulseAnimation.start();
-      spinAnimation.start();
-      return () => {
-        pulseAnimation.stop();
-        spinAnimation.stop();
-      };
-    }
-    return undefined;
-  }, [entrance, pulse, spin, status]);
-
-  const rotation = spin.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "360deg"] });
-  const translateY = entrance.interpolate({ inputRange: [0, 1], outputRange: [10, 0] });
-
-  return (
-    <Animated.View style={[styles.processStep, { opacity: entrance, transform: [{ translateY }] }]}>
-      {status === "active" ? (
-        <Animated.View style={{ transform: [{ rotate: rotation }] }}>
-          <Ionicons name="refresh-circle-outline" size={17} color={COLORS.purple} />
-        </Animated.View>
-      ) : (
-        <Ionicons name="checkmark-circle" size={17} color="#2563EB" />
-      )}
-      <Animated.Text style={[styles.processText, status === "active" && { opacity: pulse }]}>{text}</Animated.Text>
-    </Animated.View>
-  );
-}
-
 function ScoreGauge({ score }) {
   const numericScore = Math.max(0, Math.min(100, Number(score) || 0));
   const [pulse] = useState(() => new Animated.Value(0.96));
@@ -465,17 +426,26 @@ function ScoreGauge({ score }) {
   );
 }
 
-function AIDetectorView({ detectorJob, setDetectorJob, userId, onSubscriptionRequired, onUsageChanged }) {
+// Document word limit shown in the app (the server enforces it): free 3,000, Sentistra Plus 10,000.
+const documentWordLimitLabel = (hasPaidPlan) => (hasPaidPlan ? "10,000" : "3,000");
+
+function AIDetectorView({ detectorJob, setDetectorJob, userId, onSubscriptionRequired, onUsageChanged, hasPaidPlan }) {
   const [text, setText] = useState("");
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [cancelling, setCancelling] = useState(false);
+  // Only the LAST detection is shown: "text" = the pasted-text score, "document" = the document report.
+  // Opening the screen with a saved document job shows that document.
+  // null until the user detects something here; then a saved/restored document job is shown if there is one.
+  const [chosenDetection, setLastDetection] = useState(null);
+  const lastDetection = chosenDetection ?? (detectorJob ? "document" : "text");
   const wordCount = text.trim() ? text.trim().split(/\s+/).filter(Boolean).length : 0;
 
   const showResult = (nextResult) => {
     setResult(nextResult);
     setErrorMessage("");
+    setLastDetection("text");
   };
 
   const detectEnteredText = async () => {
@@ -486,7 +456,7 @@ function AIDetectorView({ detectorJob, setDetectorJob, userId, onSubscriptionReq
       onUsageChanged();
     } catch (error) {
       setErrorMessage(error.message || "Unable to detect AI text.");
-      if (/free tier has ended|SUBSCRIPTION_REQUIRED/i.test(error.message || "")) onSubscriptionRequired();
+      if (/free tier has ended|SUBSCRIPTION_REQUIRED|available on Sentistra Plus/i.test(error.message || "")) onSubscriptionRequired();
     } finally {
       setLoading(false);
     }
@@ -508,11 +478,12 @@ function AIDetectorView({ detectorJob, setDetectorJob, userId, onSubscriptionReq
     try {
       const queuedJob = await detectDocument(selection.result);
       setDetectorJob(queuedJob);
+      setLastDetection("document");
       onUsageChanged();
       await AsyncStorage.setItem(activeDetectorStorageKey(userId), queuedJob.job_id);
     } catch (error) {
       setErrorMessage(error.message || "Unable to analyze this document.");
-      if (/free tier has ended|SUBSCRIPTION_REQUIRED/i.test(error.message || "")) onSubscriptionRequired();
+      if (/free tier has ended|SUBSCRIPTION_REQUIRED|available on Sentistra Plus/i.test(error.message || "")) onSubscriptionRequired();
     } finally {
       setLoading(false);
     }
@@ -524,6 +495,8 @@ function AIDetectorView({ detectorJob, setDetectorJob, userId, onSubscriptionReq
   };
 
   const processing = detectorJob?.status === "queued" || detectorJob?.status === "processing";
+  const showText = lastDetection === "text";
+  const showDocument = lastDetection === "document";
   const cancelReport = async () => {
     if (!detectorJob?.job_id || cancelling) return;
     setCancelling(true);
@@ -564,9 +537,9 @@ function AIDetectorView({ detectorJob, setDetectorJob, userId, onSubscriptionReq
       <Pressable style={styles.detectorUpload} onPress={uploadDocument} disabled={loading} accessibilityRole="button" accessibilityLabel="Upload document for AI detection">
         <Ionicons name="document-attach-outline" size={27} color={COLORS.purple} />
         <Text style={styles.detectorUploadTitle}>Upload a Word document</Text>
-        <Text style={styles.detectorUploadText}>.docx only, up to 3,000 words</Text>
+        <Text style={styles.detectorUploadText}>.docx only, up to {documentWordLimitLabel(hasPaidPlan)} words</Text>
       </Pressable>
-      {(processing || detectorJob?.status === "completed") && (
+      {showDocument && (processing || detectorJob?.status === "completed") && (
         <View style={styles.documentProgress}>
           <View style={styles.documentProgressHeader}>
             <Text style={styles.documentProgressTitle}>{detectorJob.message || "Preparing AI detection..."}</Text>
@@ -584,7 +557,7 @@ function AIDetectorView({ detectorJob, setDetectorJob, userId, onSubscriptionReq
         </View>
       )}
       {!!errorMessage && <Text style={styles.errorText}>{errorMessage}</Text>}
-      {!!result && (
+      {showText && !!result && (
         <View style={styles.detectorResult}>
           <ScoreGauge score={result.ai_score} />
           <View style={styles.detectorMeta}>
@@ -597,7 +570,7 @@ function AIDetectorView({ detectorJob, setDetectorJob, userId, onSubscriptionReq
           </Pressable>}
         </View>
       )}
-      {detectorJob?.status === "completed" && (
+      {showDocument && detectorJob?.status === "completed" && (
         <View style={styles.detectorResult}>
           <ScoreGauge score={detectorJob.final_ai_score} />
           <View style={styles.detectorMeta}>
@@ -610,7 +583,7 @@ function AIDetectorView({ detectorJob, setDetectorJob, userId, onSubscriptionReq
           </Pressable>
         </View>
       )}
-      {detectorJob?.status === "failed" && (
+      {showDocument && detectorJob?.status === "failed" && (
         <View style={styles.documentFailed}>
           <Ionicons name="alert-circle-outline" size={24} color="#B91C1C" />
           <View style={styles.documentReadyCopy}>
@@ -623,7 +596,7 @@ function AIDetectorView({ detectorJob, setDetectorJob, userId, onSubscriptionReq
   );
 }
 
-function DocumentHumanizerView({ documentFile, setDocumentFile, job, setJob, errorMessage, setErrorMessage, selectedModel, setSelectedModel, models, userId, onSubscriptionRequired, onUsageChanged }) {
+function DocumentHumanizerView({ documentFile, setDocumentFile, job, setJob, errorMessage, setErrorMessage, selectedModel, setSelectedModel, models, userId, onSubscriptionRequired, onUsageChanged, hasPaidPlan }) {
   const [cancelling, setCancelling] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const processing = job?.status === "queued" || job?.status === "processing";
@@ -654,7 +627,7 @@ function DocumentHumanizerView({ documentFile, setDocumentFile, job, setJob, err
       await AsyncStorage.setItem(activeDocumentStorageKey(userId), queuedJob.job_id);
     } catch (error) {
       setErrorMessage(error.message || "Unable to upload this document.");
-      if (/free tier has ended|SUBSCRIPTION_REQUIRED/i.test(error.message || "")) onSubscriptionRequired();
+      if (/free tier has ended|SUBSCRIPTION_REQUIRED|available on Sentistra Plus/i.test(error.message || "")) onSubscriptionRequired();
     }
   };
 
@@ -682,7 +655,7 @@ function DocumentHumanizerView({ documentFile, setDocumentFile, job, setJob, err
       <Pressable style={styles.documentPicker} onPress={selectDocument} disabled={processing} accessibilityRole="button" accessibilityLabel="Choose Word document">
         <Ionicons name="document-attach-outline" size={30} color={COLORS.purple} />
         <Text style={styles.documentPickerTitle}>{documentFile?.name || job?.original_name || "Choose a Word document"}</Text>
-        <Text style={styles.documentPickerText}>.docx only, up to 3,000 words</Text>
+        <Text style={styles.documentPickerText}>.docx only, up to {documentWordLimitLabel(hasPaidPlan)} words</Text>
       </Pressable>
       <View style={styles.documentModelPanel}>
         <View style={styles.documentModelHeading}>
@@ -758,11 +731,12 @@ function DocumentHumanizerView({ documentFile, setDocumentFile, job, setJob, err
             {models.map((model) => (
               <Pressable
                 key={model.name}
-                disabled={model.locked}
                 style={[styles.modelOption, model.name === documentModel && styles.modelOptionActive, model.locked && styles.modelOptionLocked]}
+                accessibilityLabel={model.locked ? `${model.name}, Sentistra Plus only` : model.name}
                 onPress={() => {
-                  setSelectedModel(model.name);
                   setModelMenuOpen(false);
+                  if (model.locked) { onSubscriptionRequired(); return; }   // locked -> open the upgrade page
+                  setSelectedModel(model.name);
                 }}
               >
                 <Text style={[styles.modelOptionText, model.name === documentModel && styles.modelOptionTextActive, model.locked && styles.modelOptionTextLocked]}>{model.name}</Text>
@@ -776,38 +750,264 @@ function DocumentHumanizerView({ documentFile, setDocumentFile, job, setJob, err
   );
 }
 
-function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocumentJob, documentError, setDocumentError, userId, onSubscriptionRequired, onUsageChanged }) {
+// ---------------- thinking panel (ChatGPT / Claude style) ----------------
+// The thought lines describe what the humanizer does with THIS text (read it, cut it at sentence ends, keep facts,
+// rewrite every sentence); they are built from the user's own sentences.
+const shortQuote = (sentence, words = 10) => {
+  const w = sentence.split(/\s+/).filter(Boolean);
+  return w.length > words ? `${w.slice(0, words).join(" ")}…` : w.join(" ");
+};
+const splitTextSentences = (text) => text.replace(/\s+/g, " ").trim().split(/(?<=[.!?])\s+(?=["'(\[]?[A-Z0-9])/).filter(Boolean);
+
+function buildThoughts(text, model) {
+  const sentences = splitTextSentences(text);
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  const limit = CHUNK_WORDS_FOR(model);
+  let parts = 0, inPart = 0;
+  sentences.forEach((s) => {
+    const n = s.split(/\s+/).filter(Boolean).length;
+    if (!parts || inPart + n > limit) { parts += 1; inPart = 0; }
+    inPart += n;
+  });
+  const numbers = [...new Set(text.match(/\b\d[\d,.]*\b/g) || [])].slice(0, 3);
+  const names = [...new Set(sentences.flatMap((s) => s.split(/\s+/).slice(1)).map((w) => w.replace(/[^A-Za-z'-]/g, ""))
+    .filter((w) => /^[A-Z][a-z]{2,}/.test(w)))].slice(0, 3);
+  return {
+    thinking: [
+      `Reading your text: ${words} words in ${sentences.length} sentence${sentences.length === 1 ? "" : "s"}.`,
+      `Using ${model}.`,
+      `Splitting it into ${Math.max(1, parts)} part${parts === 1 ? "" : "s"} of up to ${limit} words, cut at full stops so no sentence is broken.`,
+    ],
+    goal: [
+      ...sentences.slice(0, 3).map((s) => `Finding facts in “${shortQuote(s)}”`),
+      names.length ? `Keeping names like ${names.join(", ")} exactly as written.` : "Keeping every fact and name as written.",
+      ...(numbers.length ? [`Keeping the numbers ${numbers.join(", ")} unchanged.`] : []),
+    ],
+    crafting: [
+      ...sentences.slice(0, 6).map((s) => `I'm rearranging “${shortQuote(s, 8)}”`),
+      ...(sentences.length > 6 ? [`Rewriting the other ${sentences.length - 6} sentences the same way.`] : []),
+      "Mixing short and long sentences and using everyday words.",
+      "Checking the finished text with the Sentistra AI detector.",
+    ],
+  };
+}
+
+const THINKING_STEPS = [
+  { key: "thinking", label: "Thinking" },
+  { key: "goal", label: "Defining the goal" },
+  { key: "crafting", label: "Crafting narrative" },
+];
+
+function ThinkingPanel({ thoughts, running, seconds }) {
+  const [stage, setStage] = useState(0);         // active step while running
+  const [shown, setShown] = useState(1);         // thoughts visible in the active step
+  const [open, setOpen] = useState({});          // steps the user expanded
+  const [panelOpen, setPanelOpen] = useState(false);
+
+  useEffect(() => {
+    if (!running) return undefined;
+    const total = thoughts[THINKING_STEPS[stage].key].length;
+    const timer = setTimeout(() => {
+      if (shown < total) setShown(shown + 1);                                   // next thought line
+      else if (stage < THINKING_STEPS.length - 1) { setStage(stage + 1); setShown(1); }   // next step
+    }, 850);
+    return () => clearTimeout(timer);
+  }, [running, stage, shown, thoughts]);
+
+  const toggle = (key) => setOpen((current) => ({ ...current, [key]: !current[key] }));
+  const renderStep = (step, index) => {
+    const active = running && index === stage;
+    const complete = !running || index < stage;
+    const list = thoughts[step.key];
+    const visible = active ? list.slice(0, shown) : list;
+    const expanded = active || open[step.key];
+    return (
+      <View key={step.key} style={styles.thinkStep}>
+        <Pressable style={styles.thinkStepHeader} onPress={() => !active && toggle(step.key)} accessibilityRole="button"
+          accessibilityLabel={`${step.label}, ${expanded ? "hide" : "show"} thoughts`}>
+          {complete ? <Ionicons name="checkmark-circle" size={17} color="#2563EB" /> : <ActivityIndicator size="small" color={COLORS.purple} />}
+          <Text style={[styles.processText, active && styles.thinkStepActive]}>{step.label}{active ? "…" : ""}</Text>
+          {!active && <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={16} color={COLORS.muted} />}
+        </Pressable>
+        {expanded && (
+          <View style={styles.thinkThoughts}>
+            {visible.map((line, k) => <Text key={k} style={styles.thinkThought}>{line}</Text>)}
+          </View>
+        )}
+      </View>
+    );
+  };
+
+  if (running) {
+    return <View style={styles.processContainer}>{THINKING_STEPS.slice(0, stage + 1).map(renderStep)}</View>;
+  }
+  return (
+    <View style={styles.processContainer}>
+      <Pressable style={styles.thinkSummary} onPress={() => setPanelOpen(!panelOpen)} accessibilityRole="button"
+        accessibilityLabel={panelOpen ? "Hide the humanizer's thoughts" : "Show the humanizer's thoughts"}>
+        <Ionicons name="sparkles-outline" size={16} color={COLORS.purple} />
+        <Text style={styles.thinkSummaryText}>Thought for {seconds}s</Text>
+        <Ionicons name={panelOpen ? "chevron-up" : "chevron-down"} size={16} color={COLORS.muted} />
+      </Pressable>
+      {panelOpen && THINKING_STEPS.map(renderStep)}
+    </View>
+  );
+}
+
+// ---------------- history (saved on this device, per user) ----------------
+const isHumanScore = (score) => typeof score === "number" && score < 50;
+
+function HistoryDetail({ item, onClose, onDelete }) {
+  const [copied, setCopied] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  useEffect(() => () => { Speech.stop(); }, []);
+  const human = isHumanScore(item.score);
+  const scored = typeof item.score === "number";
+  const copy = async () => {
+    await Clipboard.setStringAsync(item.output);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  };
+  const speak = async () => {
+    if (await Speech.isSpeakingAsync()) { await Speech.stop(); setSpeaking(false); return; }
+    setSpeaking(true);
+    Speech.speak(item.output, { rate: 0.93, pitch: 1, onDone: () => setSpeaking(false), onStopped: () => setSpeaking(false), onError: () => setSpeaking(false) });
+  };
+  return (
+    <View style={styles.resultContainer}>
+      <Pressable style={styles.historyBack} onPress={onClose} accessibilityRole="button" accessibilityLabel="Back to history">
+        <Ionicons name="arrow-back" size={18} color={COLORS.purple} />
+        <Text style={styles.historyBackText}>History</Text>
+      </Pressable>
+      {scored && <ScoreGauge score={item.score} />}
+      <View style={styles.resultMeta}>
+        <View>
+          <Text style={styles.resultLabel}>Word count <Text style={styles.resultValue}>{item.words}</Text></Text>
+          <Text style={styles.historyMeta}>{item.model} · {new Date(item.createdAt).toLocaleString()}</Text>
+        </View>
+        <View style={styles.resultActions}>
+          <Pressable style={[styles.speechIconButton, speaking && styles.speechIconButtonActive]} onPress={speak} accessibilityRole="button" accessibilityLabel={speaking ? "Stop reading" : "Read aloud"}>
+            <Ionicons name={speaking ? "stop" : "volume-high-outline"} size={18} color={speaking ? "#FFFFFF" : COLORS.purple} />
+          </Pressable>
+          <Pressable style={styles.copyIconButton} onPress={copy} accessibilityRole="button" accessibilityLabel="Copy text">
+            <Ionicons name={copied ? "checkmark" : "copy-outline"} size={18} color={copied ? "#16A34A" : COLORS.purple} />
+          </Pressable>
+        </View>
+      </View>
+      <View style={[styles.historyBadge, human ? styles.historyBadgeHuman : scored ? styles.historyBadgeAi : styles.historyBadgeNone]}>
+        <Text style={[styles.historyBadgeText, { color: human ? "#047857" : scored ? "#B91C1C" : COLORS.muted }]}>
+          {human ? "Human" : scored ? "AI" : "Not scored"}
+        </Text>
+      </View>
+      <Text style={styles.resultText}>
+        <Text style={human ? styles.historyTextHuman : scored ? styles.historyTextAi : null}>{item.output}</Text>
+      </Text>
+      <Pressable style={styles.historyDelete} onPress={() => onDelete(item.id)} accessibilityRole="button" accessibilityLabel="Delete from history">
+        <Ionicons name="trash-outline" size={15} color="#B91C1C" />
+        <Text style={styles.historyDeleteText}>Delete</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function HistoryView({ userId, refreshKey }) {
+  const [items, setItems] = useState(null);
+  const [selected, setSelected] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    AsyncStorage.getItem(historyStorageKey(userId))
+      .then((raw) => { if (alive) setItems(raw ? JSON.parse(raw) : []); })
+      .catch(() => { if (alive) setItems([]); });
+    return () => { alive = false; };
+  }, [userId, refreshKey]);
+
+  const save = async (next) => {
+    setItems(next);
+    try { await AsyncStorage.setItem(historyStorageKey(userId), JSON.stringify(next)); } catch {}
+  };
+  const remove = (id) => { setSelected(null); save(items.filter((item) => item.id !== id)); };
+  const clearAll = () => Alert.alert("Clear history?", "All saved humanized texts on this device will be removed.", [
+    { text: "Cancel", style: "cancel" },
+    { text: "Clear", style: "destructive", onPress: () => save([]) },
+  ]);
+
+  if (selected) return <HistoryDetail item={selected} onClose={() => setSelected(null)} onDelete={remove} />;
+  if (items === null) return <ActivityIndicator style={{ marginTop: 30 }} color={COLORS.purple} />;
+  if (!items.length) {
+    return (
+      <View style={styles.billingEmpty}>
+        <Ionicons name="time-outline" size={30} color={COLORS.purple} />
+        <Text style={styles.billingEmptyTitle}>No history yet</Text>
+        <Text style={styles.billingEmptyText}>Your humanized texts and their AI scores will appear here.</Text>
+      </View>
+    );
+  }
+  return (
+    <View style={styles.historyList}>
+      <View style={styles.historyHeader}>
+        <Text style={styles.historyCount}>{items.length} saved text{items.length === 1 ? "" : "s"}</Text>
+        <Pressable onPress={clearAll} accessibilityRole="button"><Text style={styles.historyClear}>Clear all</Text></Pressable>
+      </View>
+      {items.map((item) => {
+        const human = isHumanScore(item.score);
+        const scored = typeof item.score === "number";
+        return (
+          <Pressable key={item.id} style={styles.historyItem} onPress={() => setSelected(item)} accessibilityRole="button"
+            accessibilityLabel={`${human ? "Human" : scored ? "AI" : "Not scored"} text, ${item.words} words`}>
+            <View style={[styles.historyDot, { backgroundColor: human ? "#10B981" : scored ? "#EF4444" : "#D1D5DB" }]} />
+            <View style={styles.historyItemBody}>
+              <Text style={styles.historyPreview} numberOfLines={2}>{item.output}</Text>
+              <Text style={styles.historyMeta}>{item.model} · {item.words} words · {new Date(item.createdAt).toLocaleDateString()}</Text>
+            </View>
+            <View style={[styles.historyBadge, human ? styles.historyBadgeHuman : scored ? styles.historyBadgeAi : styles.historyBadgeNone]}>
+              <Text style={[styles.historyBadgeText, { color: human ? "#047857" : scored ? "#B91C1C" : COLORS.muted }]}>
+                {scored ? `${Math.round(item.score)}% AI` : "—"}
+              </Text>
+            </View>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocumentJob, documentError, setDocumentError, userId, onSubscriptionRequired, onUsageChanged, hasPaidPlan }) {
   const humanizerScrollRef = useRef(null);
   const [text, setText] = useState("");
   const [mode, setMode] = useState("text");
-  const [selectedModel, setSelectedModel] = useState("Sentistra 0.1");
+  const [chosenModel, setSelectedModel] = useState("Sentistra 0.1");
+  // Sentistra Academic is Plus-only: if the plan ended, fall back to Sentistra 0.1.
+  const selectedModel = !hasPaidPlan && chosenModel === "Sentistra Academic" ? "Sentistra 0.1" : chosenModel;
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [processing, setProcessing] = useState(false);
-  const [processSteps, setProcessSteps] = useState([]);
+  const [thinking, setThinking] = useState(null);   // { id, thoughts, startedAt, seconds }
+  const [historyRefresh, setHistoryRefresh] = useState(0);
   const [result, setResult] = useState(null);
   const [errorMessage, setErrorMessage] = useState("");
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const documentProcessing = documentJob?.status === "queued" || documentJob?.status === "processing";
-  const displayedMode = documentProcessing ? "document" : mode;
+  const displayedMode = mode === "history" ? "history" : documentProcessing ? "document" : mode;
   const [borderAnimation] = useState(() => new Animated.Value(0));
   const models = [
     { name: "Sentistra 0.1", locked: false },
     { name: "Sentistra 0.2", locked: false },
-    { name: "Sentistra Academic", locked: true },
+    { name: "Sentistra Academic", locked: !hasPaidPlan },   // Sentistra Plus only (server checks it too)
   ];
   const wordCount = text.trim() ? text.trim().split(/\s+/).filter(Boolean).length : 0;
   const outputWordCount = result?.humanized_text?.trim() ? result.humanized_text.trim().split(/\s+/).filter(Boolean).length : 0;
+  const limits = textLimitsFor(selectedModel);
+  const limitMessage = `Maximum ${limits.max} words allowed for ${selectedModel}.`;
   const handleTextChange = (value) => {
     const matches = [...value.matchAll(/\S+/g)];
-    if (matches.length > 200) {
-      setText(value.slice(0, matches[200].index).trimEnd());
-      setErrorMessage("Maximum 200 words allowed.");
+    if (matches.length > limits.max) {
+      setText(value.slice(0, matches[limits.max].index).trimEnd());
+      setErrorMessage(limitMessage);
       return;
     }
 
     setText(value);
-    if (errorMessage === "Maximum 200 words allowed.") setErrorMessage("");
+    if (/^Maximum \d+ words allowed|needs at least \d+ words/.test(errorMessage)) setErrorMessage("");
   };
 
   useEffect(() => {
@@ -821,59 +1021,58 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
     return () => glowAnimation.stop();
   }, [borderAnimation, processing]);
 
-  useEffect(() => {
-    if (!processing) return undefined;
-
-    const timers = [
-      setTimeout(() => setProcessSteps([{ text: "Thinking...", status: "active" }]), 0),
-      setTimeout(() => setProcessSteps([
-        { text: "Thinking...", status: "complete" },
-        { text: "Finding the goal...", status: "active" },
-      ]), 1800),
-      setTimeout(() => setProcessSteps([
-        { text: "Thinking...", status: "complete" },
-        { text: "Finding the goal...", status: "complete" },
-        { text: "Crafting narrative...", status: "active" },
-      ]), 3600),
-    ];
-    return () => timers.forEach(clearTimeout);
-  }, [processing]);
-
   useEffect(() => () => { Speech.stop(); }, []);
+
+  const saveToHistory = async (response) => {
+    const output = response?.humanized_text?.trim();
+    if (!output || !userId) return;
+    const score = response.final_ai_score ?? response.ai_score;
+    const entry = {
+      id: `${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      model: selectedModel,
+      input: text.trim(),
+      output,
+      score: typeof score === "number" ? score : null,
+      words: output.split(/\s+/).filter(Boolean).length,
+    };
+    try {
+      const raw = await AsyncStorage.getItem(historyStorageKey(userId));
+      const list = raw ? JSON.parse(raw) : [];
+      await AsyncStorage.setItem(historyStorageKey(userId), JSON.stringify([entry, ...list].slice(0, HISTORY_LIMIT)));
+      setHistoryRefresh((n) => n + 1);
+    } catch {}
+  };
 
   const startHumanization = async () => {
     if (processing || !text.trim()) {
       if (!processing && !text.trim()) setErrorMessage("Enter some text before humanizing.");
       return;
     }
+    if (wordCount > limits.max) { setErrorMessage(limitMessage); return; }
+    if (wordCount < limits.min) { setErrorMessage(`${selectedModel} needs at least ${limits.min} words (you entered ${wordCount}).`); return; }
 
     setErrorMessage("");
     setResult(null);
     await Speech.stop();
     setSpeaking(false);
-    setProcessSteps([]);
     Keyboard.dismiss();
+    const startedAt = Date.now();
+    setThinking({ id: startedAt, thoughts: buildThoughts(text.trim(), selectedModel), startedAt, seconds: 0 });
     setProcessing(true);
 
     try {
       const response = await submitHumanizeRequest(text.trim(), selectedModel);
-      setProcessSteps([
-        { text: "Thinking...", status: "complete" },
-        { text: "Finding the goal...", status: "complete" },
-        { text: "Crafting narrative...", status: "complete" },
-        { text: "Done.", status: "complete" },
-      ]);
+      setThinking((current) => current && { ...current, seconds: Math.max(1, Math.round((Date.now() - startedAt) / 1000)) });
       setResult(response);
+      setProcessing(false);
       onUsageChanged();
-      setTimeout(() => {
-        setProcessSteps([]);
-        setProcessing(false);
-      }, 650);
+      saveToHistory(response);
     } catch (error) {
-      setProcessSteps([]);
+      setThinking(null);
       setProcessing(false);
       setErrorMessage(error.message || "Unable to humanize this text.");
-      if (/free tier has ended|SUBSCRIPTION_REQUIRED/i.test(error.message || "")) onSubscriptionRequired();
+      if (/free tier has ended|SUBSCRIPTION_REQUIRED|available on Sentistra Plus/i.test(error.message || "")) onSubscriptionRequired();
     }
   };
 
@@ -912,8 +1111,12 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
       <View style={styles.modeToggle}>
         <Pressable style={[styles.modeOption, displayedMode === "text" && styles.modeOptionActive]} onPress={() => setMode("text")} accessibilityRole="button"><Text style={[styles.modeOptionText, displayedMode === "text" && styles.modeOptionTextActive]}>Text Humanize</Text></Pressable>
         <Pressable style={[styles.modeOption, displayedMode === "document" && styles.modeOptionActive]} onPress={() => setMode("document")} accessibilityRole="button"><Text style={[styles.modeOptionText, displayedMode === "document" && styles.modeOptionTextActive]}>Document Humanize</Text></Pressable>
+        <Pressable style={[styles.modeOption, styles.modeOptionIcon, displayedMode === "history" && styles.modeOptionActive]} onPress={() => setMode("history")} accessibilityRole="button" accessibilityLabel="History">
+          <Ionicons name="time-outline" size={14} color={displayedMode === "history" ? COLORS.purple : "#475569"} />
+          <Text style={[styles.modeOptionText, displayedMode === "history" && styles.modeOptionTextActive]}>History</Text>
+        </Pressable>
       </View>
-      {displayedMode === "document" ? <DocumentHumanizerView documentFile={documentFile} setDocumentFile={setDocumentFile} job={documentJob} setJob={setDocumentJob} errorMessage={documentError} setErrorMessage={setDocumentError} selectedModel={selectedModel} setSelectedModel={setSelectedModel} models={models} userId={userId} onSubscriptionRequired={onSubscriptionRequired} onUsageChanged={onUsageChanged} /> : <>
+      {displayedMode === "history" ? <HistoryView userId={userId} refreshKey={historyRefresh} /> : displayedMode === "document" ? <DocumentHumanizerView documentFile={documentFile} setDocumentFile={setDocumentFile} job={documentJob} setJob={setDocumentJob} errorMessage={documentError} setErrorMessage={setDocumentError} selectedModel={selectedModel} setSelectedModel={setSelectedModel} models={models} userId={userId} onSubscriptionRequired={onSubscriptionRequired} onUsageChanged={onUsageChanged} hasPaidPlan={hasPaidPlan} /> : <>
       <Animated.View style={[styles.humanizerBox, processing && styles.humanizerBoxProcessing, { borderColor, shadowOpacity }]}>
         <TextInput
           value={text}
@@ -926,7 +1129,9 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
           accessibilityLabel="Text to humanize"
         />
         <View style={styles.wordCountRow}>
-          <Text style={[styles.wordCount, wordCount >= 200 && styles.wordCountLimit]}>{wordCount} / 200 words</Text>
+          <Text style={[styles.wordCount, (wordCount >= limits.max || (wordCount > 0 && wordCount < limits.min)) && styles.wordCountLimit]}>
+            {wordCount} / {limits.max} words{limits.min > 1 ? ` · min ${limits.min}` : ""}
+          </Text>
         </View>
         <View style={styles.inputFooter}>
           <Pressable style={styles.modelSelect} accessibilityRole="button" accessibilityLabel="Select humanizer model" onPress={() => setModelMenuOpen(true)}>
@@ -940,11 +1145,7 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
           </Pressable>
         </View>
       </Animated.View>
-      {processSteps.length > 0 && (
-        <View style={styles.processContainer}>
-          {processSteps.map((step) => <ProcessStep key={step.text} text={step.text} status={step.status} />)}
-        </View>
-      )}
+      {!!thinking && <ThinkingPanel key={thinking.id} thoughts={thinking.thoughts} running={processing} seconds={thinking.seconds} />}
       {!!errorMessage && <Text style={styles.errorText}>{errorMessage}</Text>}
       {!!result && (
         <View
@@ -973,11 +1174,12 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
             {models.map((model) => (
               <Pressable
                 key={model.name}
-                disabled={model.locked}
                 style={[styles.modelOption, model.name === selectedModel && styles.modelOptionActive, model.locked && styles.modelOptionLocked]}
+                accessibilityLabel={model.locked ? `${model.name}, Sentistra Plus only` : model.name}
                 onPress={() => {
-                  setSelectedModel(model.name);
                   setModelMenuOpen(false);
+                  if (model.locked) { onSubscriptionRequired(); return; }   // locked -> open the upgrade page
+                  setSelectedModel(model.name);
                 }}
               >
                 <Text style={[styles.modelOptionText, model.name === selectedModel && styles.modelOptionTextActive, model.locked && styles.modelOptionTextLocked]}>{model.name}</Text>
@@ -1403,9 +1605,9 @@ export default function DashboardScreen() {
     if (privacyOpen) return <PrivacyPolicyPage onBack={() => setPrivacyOpen(false)} />;
     if (reportOpen) return <ReportProblemPage onBack={() => setReportOpen(false)} />;
     if (activeView === "files") return <FilesView />;
-    if (activeView === "detector") return <AIDetectorView detectorJob={detectorJob} setDetectorJob={setDetectorJob} userId={user?.id} onSubscriptionRequired={openSubscription} onUsageChanged={refreshBillingStatus} />;
+    if (activeView === "detector") return <AIDetectorView detectorJob={detectorJob} setDetectorJob={setDetectorJob} userId={user?.id} onSubscriptionRequired={openSubscription} onUsageChanged={refreshBillingStatus} hasPaidPlan={hasPaidPlan} />;
     if (activeView === "profile") return <ProfileView user={user} onLogout={logout} onOpenAccount={openAccountSettings} onOpenBilling={openBilling} onOpenPrivacy={openPrivacyPolicy} onOpenReport={openReportProblem} />;
-    return <HumanizerView documentFile={documentFile} setDocumentFile={setDocumentFile} documentJob={documentJob} setDocumentJob={setDocumentJob} documentError={documentError} setDocumentError={setDocumentError} userId={user?.id} onSubscriptionRequired={openSubscription} onUsageChanged={refreshBillingStatus} />;
+    return <HumanizerView documentFile={documentFile} setDocumentFile={setDocumentFile} documentJob={documentJob} setDocumentJob={setDocumentJob} documentError={documentError} setDocumentError={setDocumentError} userId={user?.id} onSubscriptionRequired={openSubscription} onUsageChanged={refreshBillingStatus} hasPaidPlan={hasPaidPlan} />;
   };
 
   if (!fontsLoaded || !sessionReady || !user) return null;
@@ -1581,7 +1783,8 @@ const styles = StyleSheet.create({
   headingTitle: { color: COLORS.dark, fontSize: 30, lineHeight: 38, fontFamily: "PlayfairDisplayItalic", textAlign: "center", letterSpacing: -0.5 },
   headingSubtitle: { maxWidth: 360, marginTop: 9, color: COLORS.muted, fontSize: 14, lineHeight: 21, fontWeight: "300", textAlign: "center" },
   modeToggle: { alignSelf: "center", marginBottom: 22, padding: 4, borderRadius: 999, flexDirection: "row", backgroundColor: "#F4F5F7" },
-  modeOption: { paddingHorizontal: 15, paddingVertical: 9, borderRadius: 999 },
+  modeOption: { paddingHorizontal: 12, paddingVertical: 9, borderRadius: 999 },
+  modeOptionIcon: { flexDirection: "row", alignItems: "center", gap: 4 },
   modeOptionActive: { backgroundColor: COLORS.surface, shadowColor: "#000000", shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.08, shadowRadius: 3, elevation: 2 },
   modeOptionText: { color: "#475569", fontSize: 12, fontWeight: "500" },
   modeOptionTextActive: { color: COLORS.purple },
@@ -1633,6 +1836,33 @@ const styles = StyleSheet.create({
   processContainer: { width: "100%", marginTop: 24, paddingHorizontal: 20, gap: 16 },
   processStep: { minHeight: 22, flexDirection: "row", alignItems: "center", gap: 12 },
   processText: { color: COLORS.muted, fontSize: 15, lineHeight: 21, fontWeight: "300" },
+  thinkStep: { gap: 8 },
+  thinkStepHeader: { minHeight: 24, flexDirection: "row", alignItems: "center", gap: 10 },
+  thinkStepActive: { color: COLORS.dark, fontWeight: "400" },
+  thinkThoughts: { marginLeft: 8, paddingLeft: 16, borderLeftWidth: 2, borderLeftColor: "#E9E2FF", gap: 6 },
+  thinkThought: { color: COLORS.muted, fontSize: 13, lineHeight: 19 },
+  thinkSummary: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 999, backgroundColor: COLORS.purpleLight },
+  thinkSummaryText: { color: COLORS.purple, fontSize: 13, fontWeight: "600" },
+  historyList: { width: "100%", gap: 10 },
+  historyHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 2 },
+  historyCount: { color: COLORS.muted, fontSize: 13 },
+  historyClear: { color: "#B91C1C", fontSize: 13, fontWeight: "600" },
+  historyItem: { flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderWidth: 1, borderColor: COLORS.border, borderRadius: 14, backgroundColor: COLORS.surface },
+  historyDot: { width: 10, height: 10, borderRadius: 5 },
+  historyItemBody: { flex: 1, gap: 4 },
+  historyPreview: { color: COLORS.dark, fontSize: 14, lineHeight: 20 },
+  historyMeta: { color: COLORS.muted, fontSize: 12, marginTop: 2 },
+  historyBadge: { alignSelf: "flex-start", paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10 },
+  historyBadgeHuman: { backgroundColor: "#D1FAE5" },
+  historyBadgeAi: { backgroundColor: "#FEE2E2" },
+  historyBadgeNone: { backgroundColor: "#F3F4F6" },
+  historyBadgeText: { fontSize: 11, fontWeight: "800" },
+  historyTextHuman: { backgroundColor: "#D3EFE3" },
+  historyTextAi: { backgroundColor: "#FDE2E2" },
+  historyBack: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 10 },
+  historyBackText: { color: COLORS.purple, fontSize: 14, fontWeight: "600" },
+  historyDelete: { alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 6, marginTop: 16 },
+  historyDeleteText: { color: "#B91C1C", fontSize: 13, fontWeight: "600" },
   errorText: { width: "100%", marginTop: 18, color: "#DC2626", fontSize: 13, lineHeight: 19, textAlign: "center" },
   noDocumentText: { width: "100%", marginTop: 18, color: "#6B7280", fontSize: 13, lineHeight: 19, textAlign: "center" },
   resultContainer: { width: "100%", marginTop: 24, padding: 20, borderWidth: 1, borderColor: COLORS.border, borderRadius: 16, backgroundColor: COLORS.surface },
