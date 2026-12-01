@@ -50,12 +50,27 @@ const COLORS = {
   gold: "#FBBF24",
 };
 
+// Model names (same names in server.js and app.py).
+const DEFAULT_MODEL = "Sentistra 1.0";
+const ACADEMIC_MODEL = "Sentistra Academic 1.0";
+const SENTISTRA_3 = "Sentistra 3";
+// Academic 1.0 and Sentistra 3 humanize the whole text in one piece (no chunks).
+const SINGLE_PIECE_MODELS = new Set([ACADEMIC_MODEL, SENTISTRA_3]);
 // Text humanizer word limits per model (the server checks the same numbers).
-const ACADEMIC_MODEL = "Sentistra Academic 0.1";   // same name in server.js and app.py
-const TEXT_WORD_LIMITS = { default: { min: 1, max: 200 }, [ACADEMIC_MODEL]: { min: 260, max: 300 } };
+const TEXT_WORD_LIMITS = {
+  default: { min: 1, max: 200 },
+  [ACADEMIC_MODEL]: { min: 130, max: 150 },
+  [SENTISTRA_3]: { min: 130, max: 150 },
+};
 const textLimitsFor = (model) => TEXT_WORD_LIMITS[model] || TEXT_WORD_LIMITS.default;
-// Thinking-panel text only (the server does the real cutting): Academic text -> two parts of 120-140 words,
-// the other models -> parts of up to 140 words.
+// Humanize mode = number of passes: Low 1, Medium 2 (the output is humanized again), High 3.
+const HUMANIZE_MODES = [
+  { key: "low", label: "Low", passes: 1 },
+  { key: "medium", label: "Medium", passes: 2 },
+  { key: "high", label: "High", passes: 3 },
+];
+const modeInfo = (key) => HUMANIZE_MODES.find((m) => m.key === key) || HUMANIZE_MODES[0];
+// Thinking-panel text only (the server does the real cutting): parts of up to 140 words.
 const CHUNK_WORDS_FOR = () => 140;
 const HISTORY_LIMIT = 50;
 const historyStorageKey = (userId) => `sentistra_text_history_${userId}`;
@@ -583,11 +598,13 @@ function AIDetectorView({ detectorJob, setDetectorJob, userId, onSubscriptionReq
   );
 }
 
-function DocumentHumanizerView({ documentFile, setDocumentFile, job, setJob, errorMessage, setErrorMessage, selectedModel, setSelectedModel, models, userId, onSubscriptionRequired, onUsageChanged, hasPaidPlan }) {
+function DocumentHumanizerView({ documentFile, setDocumentFile, job, setJob, errorMessage, setErrorMessage, selectedModel, setSelectedModel, humanizeMode, setHumanizeMode, models, userId, onSubscriptionRequired, onUsageChanged, hasPaidPlan }) {
   const [cancelling, setCancelling] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const processing = job?.status === "queued" || job?.status === "processing";
   const documentModel = job?.model || selectedModel;
+  const documentMode = processing && job?.mode ? job.mode : humanizeMode;
+  const documentModelIsNew = models.some((model) => model.name === documentModel && model.isNew);
 
   const selectDocument = async () => {
     const selection = await File.pickFileAsync({ mimeTypes: ["*/*"], multipleFiles: false });
@@ -608,7 +625,7 @@ function DocumentHumanizerView({ documentFile, setDocumentFile, job, setJob, err
     if (!documentFile || processing) return;
     setErrorMessage("");
     try {
-      const queuedJob = await submitDocumentHumanize(documentFile, selectedModel);
+      const queuedJob = await submitDocumentHumanize(documentFile, selectedModel, humanizeMode);
       setJob(queuedJob);
       onUsageChanged();
       await AsyncStorage.setItem(activeDocumentStorageKey(userId), queuedJob.job_id);
@@ -659,12 +676,13 @@ function DocumentHumanizerView({ documentFile, setDocumentFile, job, setJob, err
           <View style={styles.documentModelCopy}>
             <View style={styles.modelOptionName}>
               <Text style={styles.documentModelName}>{documentModel}</Text>
-              {String(documentModel).startsWith("Sentistra Academic") && <NewBadge />}
+              {documentModelIsNew && <NewBadge />}
             </View>
             <Text style={styles.documentModelDescription}>Applied consistently across document sections</Text>
           </View>
           <Ionicons name="chevron-down" size={18} color={COLORS.purple} />
         </Pressable>
+        <ModeSlider value={documentMode} onChange={setHumanizeMode} disabled={processing} />
       </View>
       {!!documentFile && !processing && !job?.status?.startsWith("completed") && (
         <Pressable style={styles.documentAction} onPress={startDocumentHumanization}>
@@ -752,7 +770,7 @@ const shortQuote = (sentence, words = 10) => {
 };
 const splitTextSentences = (text) => text.replace(/\s+/g, " ").trim().split(/(?<=[.!?])\s+(?=["'(\[]?[A-Z0-9])/).filter(Boolean);
 
-function buildThoughts(text, model) {
+function buildThoughts(text, model, humanizeMode = "low") {
   const sentences = splitTextSentences(text);
   const words = text.trim().split(/\s+/).filter(Boolean).length;
   const limit = CHUNK_WORDS_FOR(model);
@@ -768,8 +786,13 @@ function buildThoughts(text, model) {
   return {
     thinking: [
       `Reading your text: ${words} words in ${sentences.length} sentence${sentences.length === 1 ? "" : "s"}.`,
-      `Using ${model}.`,
-      `Splitting it into ${Math.max(1, parts)} part${parts === 1 ? "" : "s"} of ${model === ACADEMIC_MODEL ? "120-140" : `up to ${limit}`} words, cut at full stops so no sentence is broken.`,
+      `Using ${model}, mode ${modeInfo(humanizeMode).label}.`,
+      SINGLE_PIECE_MODELS.has(model)
+        ? "Humanizing the whole text in one piece, so every sentence keeps its context."
+        : `Splitting it into ${Math.max(1, parts)} part${parts === 1 ? "" : "s"} of up to ${limit} words, cut at full stops so no sentence is broken.`,
+      ...(modeInfo(humanizeMode).passes > 1
+        ? [`Humanizing it ${modeInfo(humanizeMode).passes} times: each pass rewrites the result of the one before.`]
+        : []),
     ],
     goal: [
       ...sentences.slice(0, 3).map((s) => `Finding facts in “${shortQuote(s)}”`),
@@ -964,16 +987,70 @@ function HistoryView({ userId, refreshKey }) {
   );
 }
 
-// ---------------- Sentistra Academic 0.1 intro (below the header) ----------------
+// ---------------- Sentistra Academic 1.0 intro (below the header) ----------------
 function NewBadge() {
   return <View style={styles.newBadge}><Text style={styles.newBadgeText}>New</Text></View>;
 }
 
+// ---------------- Mode slider: Low / Medium / High = humanize 1 / 2 / 3 times ----------------
+const MODE_HINTS = {
+  low: "Humanize once · fastest",
+  medium: "Humanize twice · stronger",
+  high: "Humanize 3 times · strongest, slowest",
+};
+
+function ModeSlider({ value, onChange, disabled, style }) {
+  const index = Math.max(0, HUMANIZE_MODES.findIndex((m) => m.key === value));
+  const last = HUMANIZE_MODES.length - 1;
+  const percent = `${(index / last) * 100}%`;
+  const current = HUMANIZE_MODES[index];
+  const step = (delta) => {
+    if (disabled) return;
+    onChange(HUMANIZE_MODES[Math.min(last, Math.max(0, index + delta))].key);
+  };
+  return (
+    <View style={[styles.modeRow, style, disabled && styles.modeRowDisabled]}>
+      <View style={styles.modeCopy}>
+        <View style={styles.modeTitleRow}>
+          <Ionicons name="speedometer-outline" size={15} color={COLORS.purple} />
+          <Text style={styles.modeTitle}>Mode</Text>
+          <Text style={styles.modeValue}>{current.label}</Text>
+        </View>
+        <Text style={styles.modeHint} numberOfLines={1}>{MODE_HINTS[current.key]}</Text>
+      </View>
+      <View
+        style={styles.modeTrack}
+        accessible
+        accessibilityRole="adjustable"
+        accessibilityLabel="Humanize mode"
+        accessibilityValue={{ text: current.label }}
+        accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+        onAccessibilityAction={(event) => step(event.nativeEvent.actionName === "increment" ? 1 : -1)}
+      >
+        <View style={styles.modeFillCap} />
+        <View style={styles.modeRail}>
+          <View style={[styles.modeTrackFill, { width: percent }]} />
+          {HUMANIZE_MODES.map((m, i) => (
+            <View key={m.key} style={[styles.modeDot, { left: `${(i / last) * 100}%` }, i <= index && styles.modeDotActive]} />
+          ))}
+          <View style={[styles.modeKnob, { left: percent }]} />
+        </View>
+        <View style={styles.modeHitRow}>
+          {HUMANIZE_MODES.map((m) => (
+            <Pressable key={m.key} style={styles.modeHit} disabled={disabled} onPress={() => onChange(m.key)} hitSlop={{ top: 10, bottom: 10 }} />
+          ))}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+// Keep these claims true: the v9 models were trained on 14,000+ pairs built from 16,000+ real student essays (ASAP 2.0).
 const ACADEMIC_DESCRIPTIONS = [
-  "Sentistra Academic 0.1 writes naturally, like a real student. It learned from thousands of real student essays, so every sentence sounds human, simple and honest, never stiff or robotic.",
-  "It is designed to think like a human writer. It reads your whole text first, keeps every fact, name and number, then rebuilds each sentence in its own natural voice.",
-  "Made for essays, assignments and research work. It cuts your text at full stops into small parts, rewrites each one carefully, and keeps your meaning the same from start to end.",
-  "No new facts and no made-up details. Sentistra Academic 0.1 only changes how your ideas are written, so your work stays yours, just clearer, smoother and more human to read.",
+  "Built from 16,000+ real student essays and 14,000+ training pairs, so Sentistra Academic 1.0 and Sentistra 3 write the way real people write, not the way chatbots do.",
+  "A different writing architecture: instead of swapping words like regular paraphrasers, they read your whole passage in one piece and rebuild it in a natural human voice.",
+  "Trained to turn even heavy, formal AI text into clear, simple writing that sounds like a real student wrote it, with its own rhythm, choices and style.",
+  "Choose your Mode: Low rewrites once, Medium twice and High three times. Every pass makes the text sound more human while your main ideas stay yours.",
 ];
 // The longest description sets the box height, so the page does not jump while the text is being typed.
 const LONGEST_ACADEMIC_DESCRIPTION = ACADEMIC_DESCRIPTIONS.reduce((a, b) => (b.length > a.length ? b : a));
@@ -1018,7 +1095,7 @@ function AcademicHero() {
   const tryWidth = Math.round(size * 1.55);
   return (
     <View style={styles.academicHero}>
-      <View style={styles.academicTitleRow} accessible accessibilityRole="header" accessibilityLabel="Try Sentistra Academic 0.1">
+      <View style={styles.academicTitleRow} accessible accessibilityRole="header" accessibilityLabel="Try Sentistra Academic 1.0 and Sentistra 3">
         {/* "Try" in a pink-to-blue gradient */}
         <Svg width={tryWidth} height={Math.round(size * 1.3)}>
           <Defs>
@@ -1030,7 +1107,9 @@ function AcademicHero() {
           </Defs>
           <SvgText x="0" y={size} fontSize={size} fontWeight="300" fill="url(#academicTry)">Try</SvgText>
         </Svg>
-        <Text style={[styles.academicTitle, { fontSize: size, lineHeight: Math.round(size * 1.3) }]}>Sentistra Academic 0.1</Text>
+        <Text style={[styles.academicTitle, { fontSize: size, lineHeight: Math.round(size * 1.3) }]}>Sentistra Academic 1.0</Text>
+        {/* Second line on most phones (the row wraps): "and Sentistra 3" */}
+        <Text style={[styles.academicTitle, { fontSize: size, lineHeight: Math.round(size * 1.3) }]}>and Sentistra 3</Text>
       </View>
       <TypewriterText texts={ACADEMIC_DESCRIPTIONS} />
     </View>
@@ -1041,9 +1120,8 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
   const humanizerScrollRef = useRef(null);
   const [text, setText] = useState("");
   const [mode, setMode] = useState("text");
-  const [chosenModel, setSelectedModel] = useState("Sentistra 0.1");
-  // Sentistra Academic is Plus-only: if the plan ended, fall back to Sentistra 0.1.
-  const selectedModel = !hasPaidPlan && chosenModel === ACADEMIC_MODEL ? "Sentistra 0.1" : chosenModel;
+  const [selectedModel, setSelectedModel] = useState(DEFAULT_MODEL);
+  const [humanizeMode, setHumanizeMode] = useState("low");   // Low / Medium / High = 1 / 2 / 3 humanize passes
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [thinking, setThinking] = useState(null);   // { id, thoughts, startedAt, seconds }
@@ -1055,10 +1133,12 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
   const documentProcessing = documentJob?.status === "queued" || documentJob?.status === "processing";
   const displayedMode = mode === "history" ? "history" : documentProcessing ? "document" : mode;
   const [borderAnimation] = useState(() => new Animated.Value(0));
+  // Every model works within the free uses (no locked model right now).
   const models = [
-    { name: "Sentistra 0.1", locked: false },
-    { name: "Sentistra 0.2", locked: false },
-    { name: ACADEMIC_MODEL, locked: !hasPaidPlan, isNew: true },   // Sentistra Plus only (server checks it too)
+    { name: "Sentistra 1.0", locked: false },
+    { name: "Sentistra 2.0", locked: false },
+    { name: ACADEMIC_MODEL, locked: false, isNew: true },
+    { name: SENTISTRA_3, locked: false, isNew: true },
   ];
   const wordCount = text.trim() ? text.trim().split(/\s+/).filter(Boolean).length : 0;
   const outputWordCount = result?.humanized_text?.trim() ? result.humanized_text.trim().split(/\s+/).filter(Boolean).length : 0;
@@ -1097,6 +1177,7 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
       id: `${Date.now()}`,
       createdAt: new Date().toISOString(),
       model: selectedModel,
+      mode: humanizeMode,
       input: text.trim(),
       output,
       score: typeof score === "number" ? score : null,
@@ -1124,11 +1205,11 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
     setSpeaking(false);
     Keyboard.dismiss();
     const startedAt = Date.now();
-    setThinking({ id: startedAt, thoughts: buildThoughts(text.trim(), selectedModel), startedAt, seconds: 0 });
+    setThinking({ id: startedAt, thoughts: buildThoughts(text.trim(), selectedModel, humanizeMode), startedAt, seconds: 0 });
     setProcessing(true);
 
     try {
-      const response = await submitHumanizeRequest(text.trim(), selectedModel);
+      const response = await submitHumanizeRequest(text.trim(), selectedModel, humanizeMode);
       setThinking((current) => current && { ...current, seconds: Math.max(1, Math.round((Date.now() - startedAt) / 1000)) });
       setResult(response);
       setProcessing(false);
@@ -1182,7 +1263,7 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
           <Text style={[styles.modeOptionText, displayedMode === "history" && styles.modeOptionTextActive]}>History</Text>
         </Pressable>
       </View>
-      {displayedMode === "history" ? <HistoryView userId={userId} refreshKey={historyRefresh} /> : displayedMode === "document" ? <DocumentHumanizerView documentFile={documentFile} setDocumentFile={setDocumentFile} job={documentJob} setJob={setDocumentJob} errorMessage={documentError} setErrorMessage={setDocumentError} selectedModel={selectedModel} setSelectedModel={setSelectedModel} models={models} userId={userId} onSubscriptionRequired={onSubscriptionRequired} onUsageChanged={onUsageChanged} hasPaidPlan={hasPaidPlan} /> : <>
+      {displayedMode === "history" ? <HistoryView userId={userId} refreshKey={historyRefresh} /> : displayedMode === "document" ? <DocumentHumanizerView documentFile={documentFile} setDocumentFile={setDocumentFile} job={documentJob} setJob={setDocumentJob} errorMessage={documentError} setErrorMessage={setDocumentError} selectedModel={selectedModel} setSelectedModel={setSelectedModel} humanizeMode={humanizeMode} setHumanizeMode={setHumanizeMode} models={models} userId={userId} onSubscriptionRequired={onSubscriptionRequired} onUsageChanged={onUsageChanged} hasPaidPlan={hasPaidPlan} /> : <>
       <Animated.View style={[styles.humanizerBox, processing && styles.humanizerBoxProcessing, { borderColor, shadowOpacity }]}>
         <TextInput
           value={text}
@@ -1199,6 +1280,7 @@ function HumanizerView({ documentFile, setDocumentFile, documentJob, setDocument
             {wordCount} / {limits.max} words{limits.min > 1 ? ` · min ${limits.min}` : ""}
           </Text>
         </View>
+        <ModeSlider value={humanizeMode} onChange={setHumanizeMode} disabled={processing} style={styles.modeRowInBox} />
         <View style={styles.inputFooter}>
           <Pressable style={styles.modelSelect} accessibilityRole="button" accessibilityLabel="Select humanizer model" onPress={() => setModelMenuOpen(true)}>
             <Ionicons name="options-outline" size={16} color={COLORS.purple} />
@@ -1890,6 +1972,23 @@ const styles = StyleSheet.create({
   wordCountRow: { paddingHorizontal: 22, paddingBottom: 10, alignItems: "flex-end" },
   wordCount: { color: COLORS.muted, fontSize: 12, fontWeight: "500" },
   wordCountLimit: { color: "#DC2626" },
+  modeRow: { marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: "#EEE9FF", flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
+  modeRowInBox: { marginTop: 0, paddingTop: 0, borderTopWidth: 0, paddingHorizontal: 16, paddingBottom: 12 },
+  modeRowDisabled: { opacity: 0.55 },
+  modeCopy: { flex: 1, minWidth: 0 },
+  modeTitleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  modeTitle: { color: COLORS.dark, fontSize: 13, fontWeight: "700" },
+  modeValue: { color: COLORS.purple, fontSize: 13, fontWeight: "700" },
+  modeHint: { marginTop: 2, color: COLORS.muted, fontSize: 11 },
+  modeTrack: { width: 108, height: 26, borderRadius: 13, backgroundColor: "#EDE9FE", overflow: "hidden" },
+  modeFillCap: { position: "absolute", left: 0, top: 0, bottom: 0, width: 13, backgroundColor: COLORS.purple },
+  modeRail: { position: "absolute", left: 13, right: 13, top: 0, bottom: 0 },
+  modeTrackFill: { position: "absolute", left: 0, top: 0, bottom: 0, backgroundColor: COLORS.purple },
+  modeDot: { position: "absolute", top: 11, width: 4, height: 4, marginLeft: -2, borderRadius: 2, backgroundColor: "#C4B5FD" },
+  modeDotActive: { backgroundColor: "rgba(255,255,255,0.75)" },
+  modeKnob: { position: "absolute", top: 3, width: 20, height: 20, marginLeft: -10, borderRadius: 10, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: "#DDD6FE", shadowColor: "#000000", shadowOpacity: 0.15, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 2 },
+  modeHitRow: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0, flexDirection: "row" },
+  modeHit: { flex: 1 },
   inputFooter: { minHeight: 62, paddingHorizontal: 16, paddingVertical: 10, borderTopWidth: 1, borderTopColor: COLORS.border, flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: "#FDFDFD" },
   modelSelect: { flexShrink: 1, minHeight: 34, marginRight: 10, paddingHorizontal: 10, borderWidth: 1, borderColor: "#DDD6FE", borderRadius: 17, flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: COLORS.purpleLight },
   modelSelectText: { flexShrink: 1, color: COLORS.purple, fontSize: 12, fontWeight: "600" },

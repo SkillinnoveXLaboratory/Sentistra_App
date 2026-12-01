@@ -2,12 +2,14 @@ import { File, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";
 import { apiUrl, authenticatedFetch, getAccessToken } from "./api-client";
 
-export async function submitDocumentHumanize(file, model = "Sentistra 0.1") {
+// mode: "low" (1 humanize pass), "medium" (2) or "high" (3).
+export async function submitDocumentHumanize(file, model = "Sentistra 1.0", mode = "low") {
   const form = new FormData();
   const uploadFile = new File(Paths.cache, `sentistra-upload-${Date.now()}.docx`);
   await file.copy(uploadFile);
   form.append("file", uploadFile);
   form.append("model", model);
+  form.append("mode", mode);
 
   try {
     const response = await authenticatedFetch("/doc-humanize", { method: "POST", body: form });

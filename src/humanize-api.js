@@ -1,11 +1,12 @@
 import { authenticatedFetch } from "./api-client";
 
-export async function submitHumanizeRequest(text, model = "Sentistra 0.1") {
+// mode: "low" (1 humanize pass), "medium" (2) or "high" (3).
+export async function submitHumanizeRequest(text, model = "Sentistra 1.0", mode = "low") {
   const wordCount = text.trim().split(/\s+/).filter(Boolean).length;
   // Per-model limits are checked in the dashboard and again by the server
-  // (Sentistra 0.1 / 0.2: 200 words, Sentistra Academic 0.1: 260-300). This is only an outer safety cap.
-  if (wordCount > 300) {
-    throw new Error("Text cannot exceed 300 words.");
+  // (Sentistra 1.0 / 2.0: 200 words, Sentistra Academic 1.0 / Sentistra 3: 130-150). This is only an outer safety cap.
+  if (wordCount > 200) {
+    throw new Error("Text cannot exceed 200 words.");
   }
 
   const controller = new AbortController();
@@ -17,7 +18,7 @@ export async function submitHumanizeRequest(text, model = "Sentistra 0.1") {
     const response = await authenticatedFetch("/humanize", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, model }),
+      body: JSON.stringify({ text, model, mode }),
       signal: controller.signal,
     });
     const result = await response.json().catch(() => ({}));
