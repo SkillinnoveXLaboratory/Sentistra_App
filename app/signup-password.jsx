@@ -15,6 +15,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "../src/auth-context";
 import { submitAuthRequest } from "../src/auth-api";
+import { logMetaRegistration } from "../src/meta-events";
 
 export default function SignupPasswordScreen() {
   const router = useRouter();
@@ -55,6 +56,7 @@ export default function SignupPasswordScreen() {
         password,
       });
       await setSession(session);
+      logMetaRegistration("email");
       // `completed` stops the sign-up screens still in the stack from redirecting to /email
       // when their draft fields are cleared.
       setSignupDraft({ email: "", name: "", phone: "", otpChallengeId: "", emailVerificationToken: "", completed: true });

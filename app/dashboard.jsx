@@ -36,6 +36,7 @@ import { cancelDocumentHumanize, getDocumentHumanizeStatus, getStoredDocuments, 
 import { cancelDocumentDetection, detectDocument, detectText, getDocumentDetectionStatus } from "../src/ai-detector-api";
 import { getSubscriptionPlans, getSubscriptionStatus } from "../src/subscription-api";
 import { beginCashfreeUpgrade, clearCashfreeCallback } from "../src/payment-api";
+import { logMetaPurchase } from "../src/meta-events";
 import { getProfilePhotoUri, pickAndUploadProfilePhoto, removeProfilePhoto, updateMyAccount } from "../src/account-api";
 import { getMyReports, submitProblemReport } from "../src/report-api";
 
@@ -1597,6 +1598,7 @@ export default function DashboardScreen() {
         planKey,
         onVerified: (result) => {
           clearCashfreeCallback();
+          logMetaPurchase(subscriptionPlans?.find((item) => item.planKey === planKey)?.price, planKey);
           setCheckoutProcessing(false);
           setSubscriptionOpen(false);
           getSubscriptionStatus().then(setBillingStatus).catch(() => {});

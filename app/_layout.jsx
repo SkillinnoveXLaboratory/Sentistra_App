@@ -5,12 +5,18 @@ import { Platform, StatusBar } from "react-native";
 import { AuthProvider } from "../src/auth-context";
 import { SentistraSplash } from "../src/sentistra-splash";
 import { TermsGate } from "../src/terms-gate";
+import { startMetaSdk } from "../src/meta-events";
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 export default function Layout() {
   const [showLaunchScreen, setShowLaunchScreen] = useState(true);
   const [nativeSplashHidden, setNativeSplashHidden] = useState(false);
+
+  useEffect(() => {
+    // Meta SDK: app-install and app-open tracking for Meta Ads.
+    startMetaSdk();
+  }, []);
 
   useEffect(() => {
     // Keep the phone's system status bar available throughout the app.
